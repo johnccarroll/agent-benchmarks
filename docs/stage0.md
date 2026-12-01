@@ -38,13 +38,15 @@ grep -o '"cache_read_input_tokens":[0-9]*' "$F" | head -20
 
 Reading the result:
 
-- Assistant entries, `api-request` entries and `requestRef` all non-zero: tier A.
+- `api-request` entries present and `requestRef` on nearly every assistant entry: tier A.
 - Assistant entries only: tier B.
 - No file, or no assistant entries: tier C.
 - `promptCacheRequested` shows the cache lifetime the client asked for.
-- `cache_read_input_tokens` near zero on the second turn means caching is not
-  working on that path; near zero only after the 8-minute gap points to a
-  five-minute lifetime.
+- `cache_read_input_tokens` that does not grow from the first turn to the second
+  means caching is not working on that path. If it grows on the second turn and
+  falls back to the first turn's value after the 8-minute gap, a five-minute
+  lifetime is in effect. It rarely reads zero: a prefix shared across sessions
+  is cached even at session start.
 
 ## Tier C fallbacks
 

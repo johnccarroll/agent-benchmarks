@@ -15,13 +15,17 @@ desktop Code tab, personal machine versus a work machine behind an LLM gateway.
   to Claude Code and changes between engine versions.
 - **Never commit results or `research/`.** Both are git-ignored. Results from a work
   machine never go in this repo at all.
-- **`fixture/` contents are part of the protocol.** Changing a file there can change a
-  task's expected answer in `protocol/stage1.json`; update both and the fixture test.
+- **`fixture/` and `protocol/prompts/` are part of the protocol.** Sessions are matched to a
+  protocol by a hash of each prompt file, so editing a prompt orphans earlier sessions, and
+  editing the fixture can change an expected answer. Update the protocol and the fixture test together.
+- **Judge cache hits with `cache_reuse`, not `cache_read_share`.** A shared prefix is read from
+  cache even at session start, so the raw share never reaches 0.
 
 ## Commands
 
 - Tests: `python3 -m unittest discover -s tests`
-- Try it: `python3 bench.py probe "$(python3 bench.py find fixture)"`
+- Try it: `python3 bench.py probe "$(python3 bench.py find --protocol protocol/stage1.json)" --protocol protocol/stage1.json`
+- First real run on a machine: follow `docs/testing.md`
 
 ## Where things are
 
