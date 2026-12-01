@@ -89,6 +89,46 @@ The table has one row per layer, one column per environment, and a ratio. With
 three sessions per arm these are medians only: enough to see a large effect,
 not to put an interval on a small one.
 
+## Stage 2: more sessions, more cells
+
+`protocol/stage2.json` is a five-turn script that adds a long-generation task
+(for output speed) and a 3 to 4 minute idle gap (to tell cache expiry apart
+from idle-connection effects). Use it with `--protocol protocol/stage2.json`.
+
+With five or more sessions per group, `report` adds a 95% interval to each
+ratio, computed by resampling whole sessions.
+
+## Reading the cache diagnosis
+
+Under each group, `report` prints the settings it observed (model, effort,
+engine version, cache lifetime requested) and a plain-language reading of the
+cache cells:
+
+| Pattern | Reading |
+|---|---|
+| Follow-up within a minute misses | Caching is not effective on this path |
+| Within a minute sometimes hits, sometimes misses | Requests are not routed consistently |
+| Hits at 1 minute, misses at 3 to 4 minutes | Not expiry: idle-connection or routing effect |
+| Hits at 1 minute, misses at 8 minutes | A five-minute lifetime is in effect |
+| Hits at 8 minutes | A longer lifetime is in effect |
+
+## Before and after a settings change
+
+Label each run with the configuration in force, then compare labels within one
+environment:
+
+```bash
+python3 bench.py analyze "$(python3 bench.py find fixture)" --arm work-desktop --config-label cache-1h --protocol protocol/stage1.json --out ~/bench-results
+```
+
+```bash
+python3 bench.py report ~/bench-results --by config_label --arm work-desktop --baseline as-configured
+```
+
+For a change made on the gateway side, run the personal environment in the same
+time window as a control, so a shift at the model provider is not mistaken for
+the effect of the change.
+
 ## What the numbers mean
 
 | Field | Meaning | Caveat |
