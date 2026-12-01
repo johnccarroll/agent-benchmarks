@@ -1,4 +1,6 @@
 """Run with: python3 -m unittest discover -s tests"""
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -121,6 +123,83 @@ class AnalyseTests(unittest.TestCase):
                 for f in (ROOT / "fixture" / "src").glob("*.py")
                 for line in f.read_text(encoding="utf-8").splitlines())
     self.assertEqual(count, 7)
+
+
+def turn(cell, share, gap_ok=True):
+  return {"cell_id": cell, "first_request_cache_read_share": share, "gap_ok": gap_ok, "prompt_match": True}
+
+
+class DiagnoseTests(unittest.TestCase):
+  def text(self, turns, sessions=({"cache_ttl_requested": "5m", "requests_unanswered": 0},)):
+    return " ".join(bench.diagnose(turns, list(sessions)))
+
+  def test_five_minute_lifetime(self):
+    out = self.text([turn("B-within-1min", 0.97), turn("C-after-8min", 0.02)])
+    self.assertIn("five-minute lifetime is in effect", out)
+
+  def test_longer_lifetime(self):
+    out = self.text([turn("B-within-1min", 0.97), turn("C-after-8min", 0.96)])
+    self.assertIn("longer than five minutes", out)
+
+  def test_caching_not_effective(self):
+    out = self.text([turn("B-within-1min", 0.0), turn("C-after-8min", 0.0)])
+    self.assertIn("not effective", out)
+    self.assertNotIn("five-minute lifetime is in effect", out)
+
+  def test_inconsistent_routing(self):
+    out = self.text([turn("B-within-1min", s) for s in (0.98, 0.05, 0.97)])
+    self.assertIn("not routed consistently", out)
+
+  def test_early_miss_is_not_called_expiry(self):
+    out = self.text([turn("B-within-1min", 0.97), turn("C0-after-3min", 0.03), turn("C-after-8min", 0.03)])
+    self.assertIn("not expiry", out)
+
+  def test_off_protocol_gap_is_excluded(self):
+    out = self.text([turn("B-within-1min", 0.97), turn("C-after-8min", 0.02, gap_ok=False)])
+    self.assertNotIn("five-minute lifetime is in effect", out)
+    self.assertIn("off protocol", out)
+
+
+class ReportTests(unittest.TestCase):
+  def setUp(self):
+    self._tmp = tempfile.TemporaryDirectory()
+    self.tmp = Path(self._tmp.name)
+    self.addCleanup(self._tmp.cleanup)
+
+  def run_report(self, *argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+      code = bench.main(["report", str(self.tmp / "out"), *argv])
+    return code, buf.getvalue()
+
+  def record(self, arm, label, slow, count):
+    for i in range(count):
+      rows = synthetic([(0, "a", "b"), (30, "c", "d")])
+      if slow:  # shift every reply 2 s later
+        for r in rows:
+          if r["type"] == "assistant":
+            r["timestamp"] = ts((bench.parse_ts(r["timestamp"]) - T0.timestamp()) + 2.0)
+      path = write(self.tmp, rows)
+      with contextlib.redirect_stdout(io.StringIO()):
+        bench.main(["analyze", str(path), "--arm", arm, "--config-label", label, "--out", str(self.tmp / "out")])
+
+  def test_by_arm_with_interval(self):
+    self.record("personal-desktop", "as-configured", False, 5)
+    self.record("work-desktop", "as-configured", True, 5)
+    code, out = self.run_report()
+    self.assertEqual(code, 0)
+    self.assertRegex(out, r"Time before generation, proxy \(s\) \| 1\.00 \| 3\.00 \| 3\.00x \(3\.00 to 3\.00\)")
+    self.assertIn("## work-desktop", out)
+
+  def test_before_after_by_config_label(self):
+    self.record("work-desktop", "before", True, 2)
+    self.record("work-desktop", "after", False, 2)
+    self.record("personal-desktop", "as-configured", False, 2)
+    code, out = self.run_report("--by", "config_label", "--arm", "work-desktop", "--baseline", "before")
+    self.assertEqual(code, 0)
+    self.assertIn("| Layer | before | after | after / before |", out)
+    self.assertIn("no confidence intervals", out)
+    self.assertNotIn("as-configured", out)
 
 
 if __name__ == "__main__":

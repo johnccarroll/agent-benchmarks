@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import platform
+import random
 import re
 import statistics
 import sys
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 SCHEMA_VERSION = 1
+MIN_SESSIONS_FOR_INTERVAL = 5
+CACHE_MISS, CACHE_HIT = 0.5, 0.8  # cache-read share thresholds used by diagnose()
 
 # ---------------------------------------------------------------------------
 # Output safety: the only ways a value read from a transcript can reach output.
@@ -532,50 +535,131 @@ REPORT_ROWS: List[Tuple[str, str, str]] = [
 ]
 
 
+def _bootstrap_ratio(base: Dict[str, List[float]], other: Dict[str, List[float]],
+                     iterations: int = 2000) -> Optional[Tuple[float, float]]:
+  """95% interval for median(other) / median(base), resampling whole sessions."""
+  if len(base) < MIN_SESSIONS_FOR_INTERVAL or len(other) < MIN_SESSIONS_FOR_INTERVAL:
+    return None
+  rng = random.Random(0)
+  base_runs, other_runs = list(base.values()), list(other.values())
+  ratios = []
+  for _ in range(iterations):
+    b = [v for run in rng.choices(base_runs, k=len(base_runs)) for v in run]
+    o = [v for run in rng.choices(other_runs, k=len(other_runs)) for v in run]
+    if b and o and statistics.median(b):
+      ratios.append(statistics.median(o) / statistics.median(b))
+  if len(ratios) < iterations // 2:
+    return None
+  ratios.sort()
+  return ratios[int(0.025 * len(ratios))], ratios[int(0.975 * len(ratios)) - 1]
+
+
+def diagnose(turns: List[Dict[str, Any]], sessions: List[Dict[str, Any]]) -> List[str]:
+  """Map cache-cell signatures to a likely cause. Messages are fixed text, never input."""
+  def shares(prefix: str) -> List[float]:
+    return [t["first_request_cache_read_share"] for t in turns
+            if (t.get("cell_id") or "").startswith(prefix)
+            and t.get("first_request_cache_read_share") is not None and t.get("gap_ok") is not False]
+
+  b, c0, c = shares("B-"), shares("C0-"), shares("C-")
+  ttl = _most_common(s.get("cache_ttl_requested") for s in sessions)
+  out = []
+  if ttl:
+    out.append("Cache lifetime requested by the client: {}.".format(ttl))
+  if b and statistics.median(b) < CACHE_MISS:
+    out.append("Follow-ups within a minute mostly miss the cache. Caching is not effective on this path: "
+               "cache markers may be stripped, the request prefix may be changing, or the backend "
+               "may not cache this model.")
+  elif len(b) >= 3 and min(b) < CACHE_MISS and max(b) > CACHE_HIT:
+    out.append("Follow-ups within a minute sometimes hit and sometimes miss. This pattern suggests "
+               "requests are not routed consistently to the same backend.")
+  elif b:
+    out.append("Follow-ups within a minute hit the cache: caching works on this path.")
+  if b and statistics.median(b) >= CACHE_MISS:
+    if c0 and statistics.median(c0) < CACHE_MISS:
+      out.append("A 3 to 4 minute idle gap already misses. That is inside a five-minute lifetime, "
+                 "so this is not expiry: suspect idle-connection resets or routing.")
+    elif c and statistics.median(c) < CACHE_MISS:
+      out.append("An 8 minute idle gap misses the cache: a five-minute lifetime is in effect. "
+                 "A one-hour lifetime would avoid re-processing the context after short pauses.")
+    elif c:
+      out.append("An 8 minute idle gap still hits the cache: a lifetime longer than five minutes is in effect.")
+  unanswered = sum(s.get("requests_unanswered") or 0 for s in sessions)
+  if unanswered:
+    out.append("{} request(s) were sent and never answered (failures or retries).".format(unanswered))
+  off = sum(1 for t in turns if t.get("gap_ok") is False or t.get("prompt_match") is False)
+  if off:
+    out.append("{} turn(s) were off protocol (gap or prompt mismatch) and are excluded from the "
+               "cache reading above where the gap was wrong.".format(off))
+  return out
+
+
 def cmd_report(args: argparse.Namespace) -> int:
   data = {name: [] for name in ("sessions", "turns", "requests")}  # type: Dict[str, List[Dict[str, Any]]]
   for d in args.results:
     for name in data:
       data[name].extend(_read_jsonl(Path(d) / (name + ".jsonl")))
-  arm_of = {s["run_id"]: s["arm"] for s in data["sessions"]}
-  arms = sorted(set(arm_of.values()), key=lambda a: (a != args.baseline, a))
-  if not arms:
+  sessions = [s for s in data["sessions"] if args.arm is None or s["arm"] == args.arm]
+  group_of = {s["run_id"]: s[args.by] for s in sessions}
+  groups = sorted(set(group_of.values()), key=lambda g: (g != args.baseline, g))
+  if not groups:
     print("no sessions found", file=sys.stderr)
     return 1
+  rows_of = {name: [r for r in data[name] if r["run_id"] in group_of] for name in ("turns", "requests")}
+  rows_of["sessions"] = sessions
 
-  def med(table: str, field: str, arm: str, cell: Optional[str] = None) -> Optional[float]:
-    rows = [r for r in data[table] if arm_of.get(r["run_id"]) == arm
-            and (cell is None or r.get("cell_id") == cell)]
-    return _median(r.get(field) for r in rows)
+  def per_session(table: str, field: str, group: str, cell: Optional[str] = None) -> Dict[str, List[float]]:
+    runs = {}  # type: Dict[str, List[float]]
+    for r in rows_of[table]:
+      if group_of[r["run_id"]] == group and (cell is None or r.get("cell_id") == cell):
+        runs.setdefault(r["run_id"], [])
+        if r.get(field) is not None:
+          runs[r["run_id"]].append(r[field])
+    return runs
 
-  def line(label: str, values: List[Optional[float]]) -> str:
-    ratio = values[-1] / values[0] if len(values) > 1 and values[0] and values[-1] is not None else None
-    return "| {} | {} | {} |".format(label, " | ".join(_fmt(v) for v in values),
-                                     "{:.2f}x".format(ratio) if ratio is not None else "-")
+  def line(label: str, table: str, field: str, cell: Optional[str] = None) -> str:
+    runs = [per_session(table, field, g, cell) for g in groups]
+    meds = [_median(v for run in r.values() for v in run) for r in runs]
+    tail = "-"
+    if len(groups) > 1 and meds[0] and meds[-1] is not None:
+      tail = "{:.2f}x".format(meds[-1] / meds[0])
+      interval = _bootstrap_ratio(runs[0], runs[-1])
+      if interval:
+        tail += " ({:.2f} to {:.2f})".format(*interval)
+    return "| {} | {} | {} |".format(label, " | ".join(_fmt(m) for m in meds), tail)
 
-  n = {a: sum(1 for v in arm_of.values() if v == a) for a in arms}
-  print("Medians. Sessions per arm: " + ", ".join("{}={}".format(a, n[a]) for a in arms))
-  tiers = {a: sorted({s["metric_tier"] for s in data["sessions"] if s["arm"] == a}) for a in arms}
-  print("Metric tier per arm: " + ", ".join("{}={}".format(a, "/".join(tiers[a])) for a in arms) + "\n")
-  print("| Layer | {} | {} / {} |".format(" | ".join(arms), arms[-1], arms[0]))
-  print("|---|{}---|".format("---|" * len(arms)))
+  n = {g: sum(1 for v in group_of.values() if v == g) for g in groups}
+  print("Grouped by {}{}. Medians; sessions per group: {}".format(
+    args.by, " within arm " + args.arm if args.arm else "",
+    ", ".join("{}={}".format(g, n[g]) for g in groups)))
+  if min(n.values()) < MIN_SESSIONS_FOR_INTERVAL:
+    print("Fewer than {} sessions in a group: no confidence intervals shown.".format(MIN_SESSIONS_FOR_INTERVAL))
+  print()
+  print("| Layer | {} | {} / {} |".format(" | ".join(groups), groups[-1], groups[0]))
+  print("|---|{}---|".format("---|" * len(groups)))
   for label, table, field in REPORT_ROWS:
-    print(line(label, [med(table, field, a) for a in arms]))
-  cells = sorted({t["cell_id"] for t in data["turns"] if t.get("cell_id")})
-  for cell in cells:
-    print(line("Cache-read share, cell {}".format(cell),
-               [med("turns", "first_request_cache_read_share", a, cell) for a in arms]))
-  for a in arms:
-    turns = [t for t in data["turns"] if arm_of.get(t["run_id"]) == a and t.get("time_to_first_block_s") is not None]
-    if turns:
-      over1 = sum(1 for t in turns if t["time_to_first_block_s"] > 1) / len(turns)
-      over10 = sum(1 for t in turns if t["time_to_first_block_s"] > 10) / len(turns)
-      checked = [t for t in turns if t.get("passed") is not None]
-      print("\n{}: first output after >1 s in {:.0%} of turns, >10 s in {:.0%}; tasks passed {}/{}".format(
-        a, over1, over10, sum(1 for t in checked if t["passed"]), len(checked)))
-      bad = [t for t in turns if t.get("gap_ok") is False or t.get("prompt_match") is False]
-      if bad:
-        print("  {} turn(s) off protocol (gap or prompt mismatch): treat with caution".format(len(bad)))
+    print(line(label, table, field))
+  for cell in sorted({t["cell_id"] for t in rows_of["turns"] if t.get("cell_id")}):
+    print(line("Cache-read share, cell {}".format(cell), "turns", "first_request_cache_read_share", cell))
+
+  for g in groups:
+    g_sessions = [s for s in sessions if s[args.by] == g]
+    g_turns = [t for t in rows_of["turns"] if group_of[t["run_id"]] == g]
+    print("\n## {}".format(g))
+    fingerprint = [("tier", "metric_tier"), ("entrypoint", "entrypoint"), ("engine", "engine_version"),
+                   ("model", "model_responding"), ("effort", "effort"), ("speed", "speed"),
+                   ("cache lifetime", "cache_ttl_requested")]
+    print("Settings observed: " + ", ".join(
+      "{}={}".format(name, "/".join(sorted({str(s.get(key)) for s in g_sessions}))) for name, key in fingerprint))
+    timed = [t for t in g_turns if t.get("time_to_first_block_s") is not None]
+    if timed:
+      checked = [t for t in timed if t.get("passed") is not None]
+      print("First output after >1 s in {:.0%} of turns, >10 s in {:.0%}; tasks passed {}/{}.".format(
+        sum(1 for t in timed if t["time_to_first_block_s"] > 1) / len(timed),
+        sum(1 for t in timed if t["time_to_first_block_s"] > 10) / len(timed),
+        sum(1 for t in checked if t["passed"]), len(checked)))
+    for message in diagnose(g_turns, g_sessions):
+      print("- " + message)
   return 0
 
 
@@ -605,7 +689,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
   p = sub.add_parser("report", help="print the comparison table across arms")
   p.add_argument("results", nargs="+", help="one or more results directories")
-  p.add_argument("--baseline", default="personal-desktop")
+  p.add_argument("--by", choices=["arm", "config_label"], default="arm",
+                 help="compare environments (arm) or before/after settings (config_label)")
+  p.add_argument("--arm", help="only include sessions from this arm (use with --by config_label)")
+  p.add_argument("--baseline", default="personal-desktop", help="group shown first and used as the ratio's base")
   p.set_defaults(func=cmd_report)
 
   args = parser.parse_args(argv)
