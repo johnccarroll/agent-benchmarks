@@ -1,0 +1,1 @@
+Write a numbered list of exactly 40 lines, numbered 1 to 40. Each line is one short sentence describing a different everyday object. Do not use any tools. Output only the list.
