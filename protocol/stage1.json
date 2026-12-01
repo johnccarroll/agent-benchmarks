@@ -1,0 +1,14 @@
+{
+  "name": "stage1",
+  "description": "Three turns in one fresh session. Paste each prompt file unchanged. Wait for each reply to finish before starting the gap timer.",
+  "turns": [
+    {"task_id": "t1-short-answer", "cell_id": "A-session-start",
+     "prompt_file": "prompts/t1-short-answer.txt", "expect": "benchmark-ok"},
+    {"task_id": "t3-tool-fanout", "cell_id": "B-within-1min",
+     "prompt_file": "prompts/t3-tool-fanout.txt", "expect": "\\b7\\b",
+     "gap_min_s": 0, "gap_max_s": 90},
+    {"task_id": "t1-short-answer", "cell_id": "C-after-8min",
+     "prompt_file": "prompts/t1b-short-answer.txt", "expect": "benchmark-ok-2",
+     "gap_min_s": 450, "gap_max_s": 600}
+  ]
+}

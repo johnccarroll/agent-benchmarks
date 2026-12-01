@@ -1,0 +1,1 @@
+Count the functions defined in the src/ directory of this folder whose names start with parse_ (the name must begin with exactly that prefix). Read the files to check. Reply with only the number.
