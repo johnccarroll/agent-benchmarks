@@ -1,20 +1,44 @@
 {
   "name": "stage2",
-  "description": "Five turns in one fresh session. Paste each prompt file unchanged. Start each gap timer when the previous reply has finished.",
+  "description": "Paste each prompt file unchanged into one fresh session, in order. Start each gap timer when the previous reply has finished. Answers are checked against the whole final reply.",
   "turns": [
-    {"task_id": "t1-short-answer", "cell_id": "A-session-start",
-     "prompt_file": "prompts/t1-short-answer.txt", "expect": "benchmark-ok"},
-    {"task_id": "t3-tool-fanout", "cell_id": "B-within-1min",
-     "prompt_file": "prompts/t3-tool-fanout.txt", "expect": "\\b7\\b",
-     "gap_min_s": 0, "gap_max_s": 90},
-    {"task_id": "t2-long-generation", "cell_id": "B2-within-1min",
-     "prompt_file": "prompts/t2-long-generation.txt", "expect": "(?m)^\\s*40[.)]",
-     "gap_min_s": 0, "gap_max_s": 90},
-    {"task_id": "t1-short-answer", "cell_id": "C0-after-3min",
-     "prompt_file": "prompts/t1c-short-answer.txt", "expect": "benchmark-ok-3",
-     "gap_min_s": 180, "gap_max_s": 250},
-    {"task_id": "t1-short-answer", "cell_id": "C-after-8min",
-     "prompt_file": "prompts/t1b-short-answer.txt", "expect": "benchmark-ok-2",
-     "gap_min_s": 450, "gap_max_s": 600}
+    {
+      "task_id": "t1-short-answer",
+      "cell_id": "A-session-start",
+      "prompt_file": "prompts/t1-short-answer.txt",
+      "expect": "benchmark-ok"
+    },
+    {
+      "task_id": "t3-tool-fanout",
+      "cell_id": "B-within-1min",
+      "prompt_file": "prompts/t3-tool-fanout.txt",
+      "expect": "7\\.?",
+      "gap_min_s": 0,
+      "gap_max_s": 90
+    },
+    {
+      "task_id": "t2-long-generation",
+      "cell_id": "B2-within-1min",
+      "prompt_file": "prompts/t2-long-generation.txt",
+      "expect": "(?ms).*^\\s*40[.)].*",
+      "gap_min_s": 0,
+      "gap_max_s": 90
+    },
+    {
+      "task_id": "t1-short-answer",
+      "cell_id": "C0-after-3min",
+      "prompt_file": "prompts/t1c-short-answer.txt",
+      "expect": "benchmark-ok-3",
+      "gap_min_s": 180,
+      "gap_max_s": 250
+    },
+    {
+      "task_id": "t1-short-answer",
+      "cell_id": "C-after-8min",
+      "prompt_file": "prompts/t1b-short-answer.txt",
+      "expect": "benchmark-ok-2",
+      "gap_min_s": 450,
+      "gap_max_s": 600
+    }
   ]
 }
