@@ -75,6 +75,16 @@ class AnalyseTests(unittest.TestCase):
     self.assertEqual(req["cache_ttl_requested"], "5m")
     self.assertAlmostEqual(result["turns"][0]["wall_s"], 3.1)
 
+  def test_locally_written_replies_are_not_requests(self):
+    rows = synthetic([(0, "hello", "hi")])
+    rows.append({"type": "assistant", "timestamp": ts(0), "isSidechain": False, "isApiErrorMessage": True,
+                 "message": {"id": "local", "model": "<synthetic>", "usage": {"output_tokens": 0},
+                             "content": [{"type": "text", "text": CANARY}]}})
+    result = bench.analyse(write(self.tmp, rows), "arm", "cfg", "", None, False)
+    self.assertEqual(result["session"]["requests"], 1)
+    self.assertEqual(result["session"]["api_error_messages"], 1)
+    self.assertEqual(result["session"]["metric_tier"], "A")
+
   def test_tier_b_falls_back_to_user_entry(self):
     path = write(self.tmp, synthetic([(0, "hello", "hi")], tier_a=False))
     result = bench.analyse(path, "arm", "cfg", "", None, False)

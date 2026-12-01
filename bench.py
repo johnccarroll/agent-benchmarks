@@ -145,6 +145,14 @@ def is_prompt(entry: Dict[str, Any]) -> bool:
   return True
 
 
+def is_model_reply(entry: Dict[str, Any]) -> bool:
+  """A main-thread reply that came from the API, not one Claude Code wrote locally."""
+  if entry.get("type") != "assistant" or entry.get("isSidechain"):
+    return False
+  msg = entry.get("message")
+  return not (isinstance(msg, dict) and msg.get("model") == "<synthetic>")
+
+
 def is_tool_result(entry: Dict[str, Any]) -> bool:
   return (entry.get("type") == "user" and not entry.get("isSidechain")
           and ("toolUseResult" in entry or "tool_result" in _content_kinds(entry)))
@@ -155,7 +163,7 @@ def is_tool_result(entry: Dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 def capabilities(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
-  assistants = [e for e in entries if e.get("type") == "assistant" and not e.get("isSidechain")]
+  assistants = [e for e in entries if is_model_reply(e)]
   api = [e for e in entries if e.get("type") == "api-request"]
 
   def share(pred) -> float:
@@ -220,9 +228,7 @@ def _cache_read_share(tok: Dict[str, Optional[int]]) -> Optional[float]:
 
 def build_requests(entries: List[Dict[str, Any]], tier: str) -> List[Dict[str, Any]]:
   """One row per model response on the main thread, with private fields prefixed '_'."""
-  assistants = [e for e in entries
-                if e.get("type") == "assistant" and not e.get("isSidechain")
-                and parse_ts(e.get("timestamp")) is not None]
+  assistants = [e for e in entries if is_model_reply(e) and parse_ts(e.get("timestamp")) is not None]
   triggers = sorted(
     (parse_ts(e.get("timestamp")), "prompt" if is_prompt(e) else "tool_result")
     for e in entries
@@ -374,7 +380,7 @@ def build_turns(entries: List[Dict[str, Any]], requests: List[Dict[str, Any]],
         row["gap_ok"] = gap is not None and (spec["gap_min_s"] or 0) <= gap <= (spec["gap_max_s"] or float("inf"))
       row["prompt_match"] = _norm_sha(_text_of(p)) == spec["prompt_sha"]
       if spec["expect"] is not None:
-        final = [e for e in span if e.get("type") == "assistant" and "text" in _content_kinds(e)]
+        final = [e for e in span if is_model_reply(e) and "text" in _content_kinds(e)]
         row["passed"] = bool(final) and bool(spec["expect"].search(_text_of(final[-1])))
     if is_human:
       human_idx += 1
@@ -421,6 +427,7 @@ def analyse(path: Path, arm: str, config_label: str, block_id: str,
     "turns": len(turns), "requests": len(requests),
     "requests_unanswered": requests[0].get("_unanswered_total", 0) if requests else 0,
     "request_digest_repeats": len(digests) - len(set(digests)),
+    "api_error_messages": sum(1 for e in entries if e.get("type") == "assistant" and e.get("isApiErrorMessage")),
     "first_request_input_tokens": _total_input(requests[0]) if requests else None,
     "analyzer": {"os": platform.system(), "arch": platform.machine(), "cpus": os.cpu_count(),
                  "python": platform.python_version()},
@@ -587,6 +594,9 @@ def diagnose(turns: List[Dict[str, Any]], sessions: List[Dict[str, Any]]) -> Lis
   unanswered = sum(s.get("requests_unanswered") or 0 for s in sessions)
   if unanswered:
     out.append("{} request(s) were sent and never answered (failures or retries).".format(unanswered))
+  errors = sum(s.get("api_error_messages") or 0 for s in sessions)
+  if errors:
+    out.append("{} API error(s) were shown to the user.".format(errors))
   off = sum(1 for t in turns if t.get("gap_ok") is False or t.get("prompt_match") is False)
   if off:
     out.append("{} turn(s) were off protocol (gap or prompt mismatch) and are excluded from the "
@@ -635,7 +645,8 @@ def cmd_report(args: argparse.Namespace) -> int:
   if min(n.values()) < MIN_SESSIONS_FOR_INTERVAL:
     print("Fewer than {} sessions in a group: no confidence intervals shown.".format(MIN_SESSIONS_FOR_INTERVAL))
   print()
-  print("| Layer | {} | {} / {} |".format(" | ".join(groups), groups[-1], groups[0]))
+  ratio_head = "{} / {}".format(groups[-1], groups[0]) if len(groups) > 1 else "ratio"
+  print("| Layer | {} | {} |".format(" | ".join(groups), ratio_head))
   print("|---|{}---|".format("---|" * len(groups)))
   for label, table, field in REPORT_ROWS:
     print(line(label, table, field))
