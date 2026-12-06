@@ -1,12 +1,20 @@
 {
   "name": "stage2",
-  "description": "Paste each prompt file unchanged into one fresh session, in order. Start each gap timer when the previous reply has finished. Answers are checked against the whole final reply.",
+  "description": "Paste each prompt file unchanged into one fresh session, in order. Start each gap timer when the previous reply has finished. Answers are checked against the whole final reply. The warm-up turn absorbs the cache miss Claude Code's second request in a session always has, so the cells after it measure the network and settings.",
   "turns": [
     {
       "task_id": "t1-short-answer",
       "cell_id": "A-session-start",
       "prompt_file": "prompts/t1-short-answer.txt",
       "expect": "benchmark-ok"
+    },
+    {
+      "task_id": "t1-short-answer",
+      "cell_id": "W-warm-up",
+      "prompt_file": "prompts/t1w-short-answer.txt",
+      "expect": "benchmark-warm",
+      "gap_min_s": 0,
+      "gap_max_s": 90
     },
     {
       "task_id": "t3-tool-fanout",

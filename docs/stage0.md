@@ -1,7 +1,7 @@
 # Stage 0 without cloning anything
 
 To learn what a build records before bringing this tool onto the machine, run
-the three-turn script from the README in any empty folder, then use these
+the four-turn script from the README in any empty folder, then use these
 commands. They print counts only.
 
 Find the newest session file:

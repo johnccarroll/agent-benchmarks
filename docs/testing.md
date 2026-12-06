@@ -7,7 +7,7 @@ the repository root.
 There are two separate conversations:
 
 - **The benchmark session:** a fresh desktop Code session where you paste the
-  three prompts and nothing else. Anything else typed there spoils it.
+  four prompts and nothing else. Anything else typed there spoils it.
 - **The verification chat:** any other session or a terminal, where the
   commands below are run and the output is checked.
 
@@ -40,7 +40,16 @@ wins, so carry on.
    ```
 
    Expected reply: `benchmark-ok` and nothing else.
-3. **Within one minute**, copy, paste and send prompt 2. Start a stopwatch as
+3. **Within one minute**, copy, paste and send the warm-up prompt. Claude
+   Code's second request in a session always misses the cache, whatever the
+   network; this turn absorbs that miss so the next ones measure your setup.
+
+   ```bash
+   pbcopy < protocol/prompts/t1w-short-answer.txt
+   ```
+
+   Expected reply: `benchmark-warm`.
+4. **Within one minute**, copy, paste and send prompt 3. Start a stopwatch as
    you press Enter and stop it when the reply has completely finished. Write
    the time down.
 
@@ -50,16 +59,16 @@ wins, so carry on.
 
    Expected reply: `7`. If the app asks permission to read files, allow it and
    note that it asked.
-4. Start an 8 minute timer when that reply finishes. Do not type in the session
+5. Start an 8 minute timer when that reply finishes. Do not type in the session
    while waiting. When it goes off (anywhere from 7.5 to 10 minutes is fine),
-   copy, paste and send prompt 3:
+   copy, paste and send prompt 4:
 
    ```bash
    pbcopy < protocol/prompts/t1b-short-answer.txt
    ```
 
    Expected reply: `benchmark-ok-2` and nothing else.
-5. Leave the session alone. Do not send anything else in it.
+6. Leave the session alone. Do not send anything else in it.
 
 Do not edit the prompts, and do not add a greeting or a follow-up: the tool
 finds the session by the exact prompt text.
@@ -70,7 +79,7 @@ finds the session by the exact prompt text.
 python3 bench.py find --protocol protocol/stage1.json
 ```
 
-Expect one path on the last line and, above it, "3 of 3 prompts found".
+Expect one path on the last line and, above it, "4 of 4 prompts found".
 
 ```bash
 python3 bench.py probe "$(python3 bench.py find --protocol protocol/stage1.json)" --protocol protocol/stage1.json
@@ -83,14 +92,15 @@ subscription:
 |---|---|---|
 | `metric_tier` | `A` | `B` means the engine is older than expected; timings are approximate |
 | `entrypoint` | `claude-desktop` | The session was not run in the desktop app |
-| Turn rows with a cell | exactly 3: `A-session-start`, `B-within-1min`, `C-after-8min` | A prompt was edited or something else was typed |
+| Turn rows with a cell | exactly 4: `A-session-start`, `W-warm-up`, `B-within-1min`, `C-after-8min` | A prompt was edited or something else was typed |
 | Extra rows with cell `-` | none | The app injected a turn (for example a background notice); note it |
-| `ttl` | `1h` on all three | `5m` means the session is not on subscription usage |
-| `reuse`, turn 2 | 0.95 or higher | Caching is not working: a real finding |
-| `reuse`, turn 3 | 0.95 or higher | Near 0 would mean a five-minute lifetime, not expected here |
-| `gap_ok` | `True` for turns 2 and 3 | The wait was outside the range; rerun |
-| `passed` | `True` for all three | The model added text or miscounted; note the reply |
-| `wall_s`, turn 2 | within about 2 s of your stopwatch | See section 5 |
+| `ttl` | `1h` on all four | `5m` means the session is not on subscription usage |
+| `reuse`, turn 2 (warm-up) | often low | Expected: the second request in every session misses |
+| `reuse`, turn 3 | 0.95 or higher | Caching is not working: a real finding |
+| `reuse`, turn 4 | 0.95 or higher | Near 0 would mean a five-minute lifetime, not expected here |
+| `gap_ok` | `True` for turns 2 to 4 | The wait was outside the range; rerun |
+| `passed` | `True` for all four | The model added text or miscounted; note the reply |
+| `wall_s`, turn 3 | within about 2 s of your stopwatch | See section 5 |
 | `pre_gen_s` | roughly 0.5 to 3 s, or `-` | `-` is normal when a reply starts with plain text |
 
 ## 4. Record it and print the report
@@ -99,7 +109,7 @@ subscription:
 python3 bench.py analyze "$(python3 bench.py find --protocol protocol/stage1.json)" --arm personal-desktop --protocol protocol/stage1.json --block d1 --out ~/bench-results
 ```
 
-Expect a line ending `protocol turns matched 3/3`. Running it again must print
+Expect a line ending `protocol turns matched 4/4`. Running it again must print
 "already recorded" and write nothing.
 
 ```bash
@@ -107,8 +117,8 @@ python3 bench.py report ~/bench-results
 ```
 
 Expect one column, `personal-desktop`, the note "Counting protocol turns only",
-three "Cache reuse" rows, the observed settings (they should match the model
-and effort you noted in step 2.1), "tasks passed 3/3", and the cache reading
+four "Cache reuse" rows, the observed settings (they should match the model
+and effort you noted in step 2.1), "tasks passed 4/4", and the cache reading
 "An 8 minute idle gap still hits the cache".
 
 Confirm nothing private was written:
@@ -124,8 +134,8 @@ Expect `0` for every file.
 These are what turn "it runs" into "the numbers are right". Do A; B and C are
 worth doing once.
 
-**A. Stopwatch (already done in step 2.3).** Compare your stopwatch time for
-turn 2 with `wall_s` for turn 2. They should agree within about 2 seconds.
+**A. Stopwatch (already done in step 2.4).** Compare your stopwatch time for
+turn 3 with `wall_s` for turn 3. They should agree within about 2 seconds.
 `wall_s` runs from the prompt being recorded to the last reply block being
 written, so it should be equal to or slightly shorter than the stopwatch.
 
@@ -156,8 +166,8 @@ After this, `find --protocol` points at the terminal session, not the desktop
 one. That is fine once step 4 is done.
 
 **C. A deliberate miss (optional, about 70 minutes of waiting).** Repeat
-section 2 in a new session but wait **65 minutes** before prompt 3. Expect
-`reuse` near 0 for turn 3 and `gap_ok` `False`. This confirms the tool reports
+section 2 in a new session but wait **65 minutes** before prompt 4. Expect
+`reuse` near 0 for turn 4 and `gap_ok` `False`. This confirms the tool reports
 a miss when there is one. Existing history on the development machine already
 shows this (0 reuse after more than an hour idle in 18 of 18 cases), so skip it
 if time is short.
@@ -176,10 +186,10 @@ python3 bench.py report ~/bench-results
 
 And add, in your own words:
 
-- the stopwatch time for turn 2;
+- the stopwatch time for turn 3;
 - the model and effort the app showed;
 - whether the app asked for permission, and anything else that appeared in the
-  session besides the three replies;
+  session besides the four replies;
 - the four numbers from check B, if you ran it.
 
 The output contains only numbers and fixed labels, so it is safe to paste.

@@ -66,6 +66,7 @@ def synthetic(prompts, tier_a=True, read=(0, 1000), tag="", leak=False):
 
 def stage1(gap_c=500, answer="7", read=(0, 1000)):
   return synthetic([(0, prompt("t1-short-answer.txt"), "benchmark-ok"),
+                    (10, prompt("t1w-short-answer.txt"), "benchmark-warm"),
                     (30, prompt("t3-tool-fanout.txt"), answer),
                     (33.1 + gap_c, prompt("t1b-short-answer.txt"), "benchmark-ok-2")], read=read)
 
@@ -147,28 +148,28 @@ class RequestTests(Base):
   def test_cache_reuse_removes_the_session_start_floor(self):
     # 400 tokens are read even at session start; a later full miss reads the same 400.
     turns = bench.analyse(self.write(stage1(read=(400, 400))), "arm", "cfg", "b", PROTO, False)["turns"]
-    self.assertAlmostEqual(turns[1]["first_request_cache_read_share"], 400 / 1010, places=3)
-    self.assertEqual(turns[1]["first_request_cache_reuse"], 0.0)
+    self.assertAlmostEqual(turns[2]["first_request_cache_read_share"], 400 / 1010, places=3)
+    self.assertEqual(turns[2]["first_request_cache_reuse"], 0.0)
     hit = bench.analyse(self.write(stage1(read=(400, 1000))), "arm", "cfg", "b", PROTO, False)["turns"]
-    self.assertGreater(hit[1]["first_request_cache_reuse"], 0.95)
+    self.assertGreater(hit[2]["first_request_cache_reuse"], 0.95)
 
 
 class ProtocolTests(Base):
   def test_cells_gaps_and_answers(self):
     turns = bench.analyse(self.write(stage1(gap_c=200, answer="I found 7 files")), "arm", "cfg", "b", PROTO, False)["turns"]
-    self.assertEqual([t["cell_id"] for t in turns], ["A-session-start", "B-within-1min", "C-after-8min"])
-    self.assertEqual([t["passed"] for t in turns], [True, False, True])  # a sentence containing 7 is not "7"
-    self.assertEqual([t["gap_ok"] for t in turns], [None, True, False])
+    self.assertEqual([t["cell_id"] for t in turns], ["A-session-start", "W-warm-up", "B-within-1min", "C-after-8min"])
+    self.assertEqual([t["passed"] for t in turns], [True, True, False, True])  # a sentence containing 7 is not "7"
+    self.assertEqual([t["gap_ok"] for t in turns], [None, True, True, False])
 
   def test_extra_turn_does_not_shift_later_cells(self):
     rows = stage1()
-    stray = dict(next(r for r in rows if r["type"] == "user"), timestamp=ts(10),
+    stray = dict(next(r for r in rows if r["type"] == "user"), timestamp=ts(5),
                  message={"role": "user", "content": "[Request interrupted by user]"})
     stray.pop("promptSource")
     result = bench.analyse(self.write(rows + [stray]), "arm", "cfg", "b", PROTO, False)
     cells = [t["cell_id"] for t in result["turns"]]
-    self.assertEqual(cells, ["A-session-start", None, "B-within-1min", "C-after-8min"])
-    self.assertEqual(result["session"]["protocol_turns_matched"], 3)
+    self.assertEqual(cells, ["A-session-start", None, "W-warm-up", "B-within-1min", "C-after-8min"])
+    self.assertEqual(result["session"]["protocol_turns_matched"], 4)
 
   def test_prompt_with_injected_reminder_block_still_matches(self):
     rows = stage1()
@@ -194,7 +195,7 @@ class ProtocolTests(Base):
     os.utime(project / "other.jsonl", (target.stat().st_mtime + 5,) * 2)  # newer, but not the protocol
     code, out, err = self.run_cli("find", "--protocol", PROTO, "--projects-dir", self.tmp / "projects")
     self.assertEqual((code, out.strip()), (0, str(target)))
-    self.assertIn("3 of 3 prompts found", err)
+    self.assertIn("4 of 4 prompts found", err)
 
   def test_empty_transcript_argument_is_a_clean_error(self):
     code, _, err = self.run_cli("probe", "")
