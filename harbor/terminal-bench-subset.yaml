@@ -1,0 +1,19 @@
+# Terminal-Bench 2.0 tasks whose reference solution passed under Harbor 0.28.0
+# on an Apple-silicon Mac (Docker 29), chosen for development work with quick
+# setup and grading. 40 of 89 tasks passed there; most failures were images
+# that do not run on arm64. Changing this list changes the benchmark.
+n_concurrent_trials: 2
+datasets:
+  - name: terminal-bench
+    version: "2.0"
+    task_names:
+      - cancel-async-tasks
+      - cobol-modernization
+      - fix-code-vulnerability
+      - fix-git
+      - git-leak-recovery
+      - kv-store-grpc
+      - largest-eigenval
+      - log-summary-date-ranges
+      - nginx-request-logging
+      - openssl-selfsigned-cert
