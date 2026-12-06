@@ -53,7 +53,7 @@ class RunnerTests(unittest.TestCase):
     self.assertEqual((row["permission_denials"], row["hooks_before_init"], row["mcp_servers"]), (1, 1, 1))
     self.assertEqual(row["ttft_s"], 0.4)
     self.assertGreater(row["files_changed"], 0)
-    self.assertIsNotNone(row["launch_to_first_delta_s"])
+    self.assertIsNotNone(row["first_delta_s"])
     self.assertNotIn(CANARY, (self.out / "trials.jsonl").read_text())
     self.assertNotIn(CANARY, printed)
 
@@ -83,7 +83,17 @@ class RunnerTests(unittest.TestCase):
 
   def test_isolated_flag(self):
     args = argparse.Namespace(claude="claude", model=None, effort=None, isolated=True)
-    self.assertIn("--strict-mcp-config", runner.claude_cmd(args, "p", None))
+    self.assertIn("--strict-mcp-config", runner.claude_cmd(args))
+
+  def test_session_keeps_one_process_across_turns(self):
+    args = argparse.Namespace(claude=FAKE, model=None, effort=None, isolated=False, auth="inherit", env=[])
+    turns = runner.run_session(args, [("one", 0), ("two", 0.1), ("three", 0)], Path(self.tmp.name), 60)
+    self.assertEqual(len(turns), 3)
+    self.assertEqual({t["_session_id"] for t in turns}, {"fake-session-0001"})
+    self.assertIsNotNone(turns[0]["launch_to_init_s"])
+    self.assertEqual(turns[-1]["exit_code"], 0)
+    self.assertFalse(any(t["timed_out"] for t in turns))
+    self.assertNotIn(CANARY, json.dumps([{k: v for k, v in t.items() if k != "_session_id"} for t in turns]))
 
   def test_results_in_git_tree_refused(self):
     code, _ = self.run_cli("tasks", "--arm", "a", "--claude", FAKE, "--out", str(ROOT / "results"))

@@ -23,9 +23,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import bench
 from bench import r3, safe_enum, safe_int, safe_model, safe_version
@@ -37,8 +38,9 @@ DEFAULT_OUT = "~/bench-results"
 
 # Tools a task may use without asking. Anything else is denied (headless runs
 # cannot ask), and the denial is counted.
-ALLOWED_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(python3:*)", "Bash(python:*)",
-                 "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(diff:*)"]
+ALLOWED_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] + ["Bash({}:*)".format(c) for c in (
+  "python3", "python", "ls", "cat", "grep", "diff", "find", "head", "tail", "wc", "sort", "echo",
+  "printf", "mkdir", "pwd")]
 SAFE_KEY_SOURCE = {"none", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "apiKeyHelper", "/login managed key"}
 SAFE_TERMINAL = {"completed", "max_turns", "aborted", "error", "budget", "timeout"}
 SAFE_RESULT = {"success", "error_max_turns", "error_during_execution", "error_max_budget_usd"}
@@ -62,12 +64,9 @@ def child_env(auth: str, extra: List[str]) -> Dict[str, str]:
   return env
 
 
-def claude_cmd(args: argparse.Namespace, prompt: str, resume: Optional[str]) -> List[str]:
-  cmd = [args.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
-         "--include-partial-messages", "--permission-mode", "acceptEdits",
-         "--allowedTools", *ALLOWED_TOOLS]
-  if resume:
-    cmd += ["--resume", resume]
+def claude_cmd(args: argparse.Namespace) -> List[str]:
+  cmd = [args.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+         "--include-partial-messages", "--permission-mode", "acceptEdits", "--allowedTools", *ALLOWED_TOOLS]
   if args.model:
     cmd += ["--model", args.model]
   if args.effort:
@@ -77,58 +76,85 @@ def claude_cmd(args: argparse.Namespace, prompt: str, resume: Optional[str]) -> 
   return cmd
 
 
-def run_claude(args: argparse.Namespace, prompt: str, cwd: Path, timeout_s: float,
-               resume: Optional[str] = None) -> Dict[str, Any]:
-  """Run one headless turn; time each event as it arrives. Never keeps any text."""
+def run_session(args: argparse.Namespace, turns: List[Tuple[str, float]], cwd: Path,
+                timeout_s: float) -> List[Dict[str, Any]]:
+  """Run one headless session in a single process, like the desktop app does.
+
+  turns: (prompt, seconds to wait after the previous reply). Each event is timed
+  as it arrives; no text is kept. Returns one metrics dict per turn sent.
+  """
   t0 = time.monotonic()
-  proc = subprocess.Popen(claude_cmd(args, prompt, resume), cwd=str(cwd), env=child_env(args.auth, args.env),
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+  proc = subprocess.Popen(claude_cmd(args), cwd=str(cwd), env=child_env(args.auth, args.env),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           text=True, bufsize=1)
-  m: Dict[str, Any] = {"hooks_before_init": 0, "api_retries": 0, "rate_limit_events": 0, "timed_out": False}
-  init: Dict[str, Any] = {}
-  result: Dict[str, Any] = {}
-  deadline = t0 + timeout_s
-  assert proc.stdout is not None
-  for line in proc.stdout:
-    now = time.monotonic() - t0
-    try:
-      ev = json.loads(line)
-    except ValueError:
-      continue
-    kind, sub = ev.get("type"), ev.get("subtype")
-    if kind == "system" and sub == "hook_started" and not init:
-      m["hooks_before_init"] += 1
-    elif kind == "system" and sub == "init":
-      init = ev
-      m["launch_to_init_s"] = r3(now)
-    elif kind == "system" and sub == "api_retry":
-      m["api_retries"] += 1
-    elif kind == "rate_limit_event":
-      m["rate_limit_events"] += 1
-    elif kind == "stream_event":
-      etype = (ev.get("event") or {}).get("type")
-      if etype == "message_start" and "launch_to_first_message_start_s" not in m:
-        m["launch_to_first_message_start_s"] = r3(now)
-      elif etype == "content_block_delta" and "launch_to_first_delta_s" not in m:
-        m["launch_to_first_delta_s"] = r3(now)
-    elif kind == "result":
-      result = ev
-      m["launch_to_result_s"] = r3(now)
-    if time.monotonic() > deadline:
-      m["timed_out"] = True
-      proc.kill()
-      break
+  timer = threading.Timer(timeout_s, proc.kill)
+  timer.start()
+  assert proc.stdin is not None and proc.stdout is not None
+  out: List[Dict[str, Any]] = []
+  hooks, init_s, session_id = 0, None, None
   try:
-    proc.wait(timeout=30)
-  except subprocess.TimeoutExpired:
-    proc.kill()
-    proc.wait()
-  m["launch_to_exit_s"] = r3(time.monotonic() - t0)
-  m["exit_code"] = proc.returncode
-  m.update(_from_init(init))
-  m.update(_from_result(result))
-  m["_session_id"] = bench.safe_id(result.get("session_id") or init.get("session_id"))
-  return m
+    for n, (prompt, wait) in enumerate(turns):
+      if n:
+        time.sleep(wait)
+      m: Dict[str, Any] = {"api_retries": 0, "rate_limit_events": 0}
+      init: Dict[str, Any] = {}
+      result: Dict[str, Any] = {}
+      sent = time.monotonic()
+      try:
+        proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
+        proc.stdin.flush()
+      except OSError:
+        break
+      for line in proc.stdout:
+        now = time.monotonic() - sent
+        try:
+          ev = json.loads(line)
+        except ValueError:
+          continue
+        kind, sub = ev.get("type"), ev.get("subtype")
+        if kind == "system" and sub == "hook_started" and init_s is None:
+          hooks += 1
+        elif kind == "system" and sub == "init":
+          init = init or ev
+          if init_s is None:
+            init_s = r3(time.monotonic() - t0)
+        elif kind == "system" and sub == "api_retry":
+          m["api_retries"] += 1
+        elif kind == "rate_limit_event":
+          m["rate_limit_events"] += 1
+        elif kind == "stream_event":
+          etype = (ev.get("event") or {}).get("type")
+          if etype == "message_start" and "first_message_start_s" not in m:
+            m["first_message_start_s"] = r3(now)
+          elif etype == "content_block_delta" and "first_delta_s" not in m:
+            m["first_delta_s"] = r3(now)
+        elif kind == "result":
+          result = ev
+          m["turn_s"] = r3(now)
+          break
+      m.update(_from_init(init))
+      m.update(_from_result(result))
+      session_id = session_id or bench.safe_id(result.get("session_id") or init.get("session_id"))
+      out.append(m)
+      if not result:
+        break
+    proc.stdin.close()
+    try:
+      proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+      proc.kill()
+      proc.wait()
+  finally:
+    timed_out = not timer.is_alive() and proc.returncode is not None and proc.returncode < 0
+    timer.cancel()
+  if not out:
+    out.append(dict(_from_init({}), **_from_result({})))
+  out[0].update({"launch_to_init_s": init_s, "hooks_before_init": hooks})
+  out[-1].update({"launch_to_exit_s": r3(time.monotonic() - t0), "exit_code": proc.returncode})
+  for m in out:
+    m["timed_out"] = timed_out
+    m["_session_id"] = session_id
+  return out
 
 
 def _from_init(init: Dict[str, Any]) -> Dict[str, Any]:
@@ -284,7 +310,7 @@ def run_task(args: argparse.Namespace, task: Dict[str, Any], trial: int) -> bool
     shutil.copytree(str(SUITE / "project"), str(work), dirs_exist_ok=True)
     prompt = (task["dir"] / task["prompt"]).read_text(encoding="utf-8")
     say("task {} (trial {}): running".format(task["id"], trial))
-    m = run_claude(args, prompt, work, task["timeout_s"])
+    m = run_session(args, [(prompt, 0)], work, task["timeout_s"])[0]
     problem = check_auth(args, m)
     if problem:
       raise SystemExit("stopping: " + problem)
@@ -334,25 +360,23 @@ def cmd_cache(args: argparse.Namespace) -> int:
   work = Path(tempfile.mkdtemp(prefix="bench-cache-"))
   try:
     shutil.copytree(str(ROOT / "fixture"), str(work), dirs_exist_ok=True)
-    session_id, rows = None, []
-    for n, turn in enumerate(spec["turns"], 1):
-      if n > 1:
-        wait = _target_gap(turn)
-        say("cache {}: waiting {:.0f}s before {}".format(spec["name"], wait, turn["cell_id"]))
-        time.sleep(wait)
-      prompt = (protocol.parent / turn["prompt_file"]).read_text(encoding="utf-8")
-      m = run_claude(args, prompt, work, 600, resume=session_id)
+    turns = [((protocol.parent / t["prompt_file"]).read_text(encoding="utf-8"), _target_gap(t))
+             for t in spec["turns"]]
+    waits = sum(w for _, w in turns[1:])
+    say("cache {}: {} turns in one session, about {:.0f} minutes of idle gaps".format(
+      spec["name"], len(turns), waits / 60))
+    metrics = run_session(args, turns, work, waits + 600 * len(turns))
+    rows = []
+    for turn, m in zip(spec["turns"], metrics):
       problem = check_auth(args, m)
       if problem:
         raise SystemExit("stopping: " + problem)
-      if session_id and m["_session_id"] != session_id:
-        raise SystemExit("stopping: --resume started a new session; this engine cannot run the cache protocol")
-      session_id = m["_session_id"]
       row = base_row(args, "cache", bench.label(turn["task_id"]), 1)
       row["cell_id"] = bench.label(turn["cell_id"])
       row.update({k: v for k, v in m.items() if not k.startswith("_")})
       rows.append(row)
-      say("cache {}: {} done in {}s".format(spec["name"], turn["cell_id"], m["launch_to_exit_s"]))
+    session_id = metrics[0]["_session_id"]
+    say("cache {}: {} of {} turns answered".format(spec["name"], len(metrics), len(turns)))
     record(args, rows, session_id, protocol)
     path = transcript_for(session_id)
     if path:
@@ -453,7 +477,7 @@ def cmd_harbor_import(args: argparse.Namespace) -> int:
 
 
 REPORT_COLS = [("passed", "pass rate"), ("wall_s", "wall s"), ("launch_to_init_s", "startup s"),
-               ("launch_to_first_delta_s", "first output s"), ("ttft_s", "engine ttft s"),
+               ("first_delta_s", "first output s"), ("ttft_s", "engine ttft s"),
                ("duration_api_s", "api s"), ("num_turns", "turns"), ("output_tokens", "output tokens"),
                ("cost_usd", "cost usd"), ("permission_denials", "denials")]
 
