@@ -12,9 +12,33 @@
 - Opens no sockets, spawns no processes, imports only the standard library,
   and changes no settings.
 
+## What runner.py does on your machine
+
+`runner.py` is separate from `bench.py` because it starts processes:
+
+- `claude -p` (the terminal version of Claude Code) in a new temporary folder
+  holding a copy of `suite/project` or `fixture/`, with edits allowed only
+  there and Bash limited to `python3`, `python` and read-only or scratch
+  commands (`ls`, `cat`, `grep`, `diff`, `find`, `head`, `tail`, `wc`,
+  `sort`, `echo`, `printf`, `mkdir`, `pwd`). Claude Code talks to whatever endpoint your settings already use; the
+  runner makes no network calls of its own.
+- `python3 -m unittest` to grade the result.
+
+It passes your environment to Claude Code minus Claude Code's own session
+variables, and with `--auth login` minus `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`. It never reads or prints a
+credential; it records only which kind Claude Code reported using (for
+example `none` or `ANTHROPIC_API_KEY`). Results go through the same
+allow-lists as `bench.py`; the canary test covers both. Each run spends usage
+on the account Claude Code is signed in to.
+
+`harbor-import` only reads a Harbor job folder. Harbor itself is a separate
+tool you run, which pulls Docker images and task repositories from the
+internet.
+
 ## What a reviewer can check quickly
 
-- `bench.py` is the whole tool. Search it for `socket`, `urllib`, `http`,
+- `bench.py` is the whole analyser. Search it for `socket`, `urllib`, `http`,
   `subprocess`, `os.system`: none are used.
 - Every value copied from a transcript to output passes through a `safe_*`
   function at the top of the file. Free text is never emitted. Labels typed on

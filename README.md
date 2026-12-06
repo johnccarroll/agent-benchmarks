@@ -13,15 +13,31 @@ numbers: time before generation starts, output speed, tool time, turn time,
 prompt-cache reuse, and the settings in force (model, effort, engine version,
 cache lifetime).
 
-**Status:** validated only against unit tests and existing sessions on one
-machine. `docs/testing.md` is the checklist for a first real run.
+It has two parts:
+
+- **`bench.py`** reads session files and never starts anything. It covers the
+  desktop app, which cannot be scripted: you paste a short prompt script and it
+  reads what the app recorded.
+- **`runner.py`** runs the terminal version of Claude Code unattended: three
+  graded development tasks (a bug fix, a feature, a codebase-wide refactor) and
+  the cache test with its real idle gaps, in one command. It can also import
+  Terminal-Bench runs made with Harbor. See `docs/runner.md`.
+
+```bash
+python3 runner.py all --arm personal-cli
+```
+
+**Status:** `bench.py` is validated against unit tests and existing sessions on
+one machine; `docs/testing.md` is the checklist for a first desktop run.
+`runner.py` has run its tasks and the cache protocol on one personal machine.
 
 ## Safety properties
 
 - One Python file, standard library only, written for Python 3.8+ (run so far
   on 3.15 only). No install step.
 - Makes no network calls and starts no processes. Reads transcripts; writes
-  only to the results directory you name.
+  only to the results directory you name. (`runner.py` is the exception that
+  starts processes; see `SECURITY.md`.)
 - Values read from a transcript reach the results files and the terminal only
   as numbers, booleans, or strings from fixed allow-lists. No prompt or
   response text, paths, branch names, account IDs or hostnames. A model name
@@ -51,11 +67,16 @@ team already collects the desktop app's telemetry. See `SECURITY.md`.
 ## Stage 0: what does this build record?
 
 In the desktop app, start a new Code session in this repository and paste the
-three prompts of `protocol/stage1.json`, in order, with nothing else typed:
+four prompts of `protocol/stage1.json`, in order, with nothing else typed:
 
 1. `protocol/prompts/t1-short-answer.txt`. Wait for the reply to finish.
-2. Within a minute, `protocol/prompts/t3-tool-fanout.txt`. Wait.
-3. Wait 8 minutes (between 7.5 and 10), then `protocol/prompts/t1b-short-answer.txt`.
+2. Within a minute, `protocol/prompts/t1w-short-answer.txt`, the warm-up. Wait.
+3. Within a minute, `protocol/prompts/t3-tool-fanout.txt`. Wait.
+4. Wait 8 minutes (between 7.5 and 10), then `protocol/prompts/t1b-short-answer.txt`.
+
+The warm-up exists because Claude Code's second request in a session misses
+the prompt cache every time, on any network (seen on 2.1.337 with and without
+MCP servers). Without it the 1-minute cell would report broken caching.
 
 Then locate the session by its prompts, wherever the app ran it:
 
