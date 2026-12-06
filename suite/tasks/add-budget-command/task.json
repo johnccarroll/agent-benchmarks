@@ -1,0 +1,6 @@
+{
+  "id": "add-budget-command",
+  "size": "medium",
+  "timeout_s": 900,
+  "prompt": "prompt.md"
+}

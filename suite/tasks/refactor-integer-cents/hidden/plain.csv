@@ -1,0 +1,18 @@
+date,amount,category,description
+2026-01-02,3200.00,salary,January pay
+2026-01-03,(1450.00),rent,Flat 4B
+2026-01-05,(62.18),groceries,Corner shop
+2026-01-09,(38.40),transport,Monthly pass
+2026-01-14,(23.99),subscriptions,Music
+2026-01-20,(91.75),groceries,Market
+2026-01-27,(0.10),fees,Card fee
+2026-01-28,(0.20),fees,Card fee
+2026-02-02,3200.00,salary,February pay
+2026-02-03,(1450.00),rent,Flat 4B
+2026-02-06,(48.30),groceries,Corner shop
+2026-02-14,(23.99),subscriptions,Music
+2026-02-21,(75.60),groceries,Market
+2026-03-02,3200.00,salary,March pay
+2026-03-03,(1450.00),rent,Flat 4B
+2026-03-07,(55.25),groceries,Corner shop
+2026-03-20,(1200.00),travel,Flights

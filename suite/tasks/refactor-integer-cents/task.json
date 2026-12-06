@@ -1,0 +1,6 @@
+{
+  "id": "refactor-integer-cents",
+  "size": "large",
+  "timeout_s": 1200,
+  "prompt": "prompt.md"
+}

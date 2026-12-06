@@ -1,0 +1,6 @@
+rent                 4,350.00
+travel               1,200.00
+groceries              333.08
+subscriptions           47.98
+transport               38.40
+fees                     0.30

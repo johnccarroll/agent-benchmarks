@@ -1,0 +1,6 @@
+{
+  "id": "fix-quoted-csv",
+  "size": "small",
+  "timeout_s": 600,
+  "prompt": "prompt.md"
+}
