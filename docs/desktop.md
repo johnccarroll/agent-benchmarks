@@ -35,9 +35,11 @@ Each round is: **Run now** on each task, then one command.
    | Permission mode | the same on every machine you compare (see below) |
    | Worktree | off |
 
-   If you ask Claude in the desktop app to create them instead, it can set the
-   prompt but not the folder or permission mode: open each task's page,
-   choose **Edit**, and set those yourself.
+   Or let Claude do it: a scheduled task takes the folder of the session that
+   creates it. Start a Code session in each prepared folder and ask it to
+   create a Manual scheduled task with that task's prompt, unchanged. Claude
+   cannot set the permission mode; the task then uses your default mode, which
+   is recorded. To change it, open the task's page and choose **Edit**.
 
 3. Press **Run now** on one task and watch it once. If the app asks to trust
    the folder or approve a tool, answer it; approvals are kept with the task,
@@ -88,7 +90,9 @@ the size of the change. `prompts` counts the prompts in the session; anything
 above 1 means someone typed into the run, and its times include that.
 
 Desktop rows have no startup time and no Claude Code result clocks; those exist
-only for headless runs.
+only for headless runs. Desktop runs started together run at the same time,
+while headless tasks run one after another; start desktop tasks one at a time
+when that difference matters.
 
 ## Limits
 
