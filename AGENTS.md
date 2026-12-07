@@ -35,6 +35,8 @@ desktop Code tab, personal machine versus a work machine behind an LLM gateway.
 - Task self-check (no model): `python3 runner.py selftest`
 - Unattended run (spends usage): `python3 runner.py all --arm <label>`; see `docs/runner.md`
 - First desktop run on a machine: follow `docs/testing.md`
+- Desktop tasks: `python3 runner.py desktop-prepare`, Run now in the app, then
+  `python3 runner.py desktop-grade --arm <label>`; see `docs/desktop.md`
 
 ## Where things are
 

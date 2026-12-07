@@ -32,6 +32,10 @@ example `none` or `ANTHROPIC_API_KEY`). Results go through the same
 allow-lists as `bench.py`; the canary test covers both. Each run spends usage
 on the account Claude Code is signed in to.
 
+`desktop-prepare` and `desktop-grade` write project copies under
+`~/bench-work` (refused inside a git repository), read the session files
+Claude Code wrote for those folders, and run `python3 -m unittest` there.
+
 `harbor-import` only reads a Harbor job folder. Harbor itself is a separate
 tool you run, which pulls Docker images and task repositories from the
 internet.

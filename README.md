@@ -21,7 +21,9 @@ It has two parts:
 - **`runner.py`** runs the terminal version of Claude Code unattended: three
   graded development tasks (a bug fix, a feature, a codebase-wide refactor) and
   the cache test with its real idle gaps, in one command. It can also import
-  Terminal-Bench runs made with Harbor. See `docs/runner.md`.
+  Terminal-Bench runs made with Harbor. See `docs/runner.md`. The same tasks
+  run in the desktop app as scheduled tasks you start with Run now, then grade
+  with one command; see `docs/desktop.md`.
 
 ```bash
 python3 runner.py all --arm personal-cli
