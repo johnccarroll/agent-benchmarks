@@ -10,6 +10,8 @@ allow-lists for anything read from Claude Code's output.
   python3 runner.py tasks --arm personal-cli --repeat 3
   python3 runner.py cache --arm personal-cli --protocol protocol/stage2.json
   python3 runner.py harbor-import jobs/<job> --arm personal-cli   # Terminal-Bench via Harbor
+  python3 runner.py desktop-prepare                    # then Run now in the app,
+  python3 runner.py desktop-grade --arm personal-desktop   # and grade
   python3 runner.py report ~/bench-results
   python3 runner.py selftest                          # grade the reference solutions; no model
 """
@@ -258,10 +260,10 @@ def transcript_for(session_id: Optional[str]) -> Optional[Path]:
 
 
 def record(args: argparse.Namespace, rows: List[Dict[str, Any]], session_id: Optional[str],
-           protocol: Optional[Path] = None) -> None:
+           protocol: Optional[Path] = None, path: Optional[Path] = None) -> None:
   out = Path(args.out).expanduser()
   out.mkdir(parents=True, exist_ok=True)
-  path = transcript_for(session_id)
+  path = path or transcript_for(session_id)
   run_id = None
   if path:
     argv = ["analyze", str(path), "--arm", args.arm, "--config-label", args.config_label,
@@ -418,6 +420,110 @@ def cmd_selftest(args: argparse.Namespace) -> int:
   return 1 if bad else 0
 
 
+# ---------------------------------------------------------------------------
+# Desktop app: prepared folders, scheduled tasks started with Run now
+# ---------------------------------------------------------------------------
+
+DEFAULT_WORK = "~/bench-work"
+
+
+def _stamp(work: Path, task_id: str) -> Path:
+  return work / ".prepared" / task_id
+
+
+def prepare_folder(work: Path, task: Dict[str, Any]) -> Path:
+  """A fresh copy of the project, allowing the same tools as headless runs. No tests or solutions."""
+  folder = work / task["id"]
+  shutil.rmtree(str(folder), ignore_errors=True)
+  shutil.copytree(str(SUITE / "project"), str(folder))
+  (folder / ".claude").mkdir()
+  (folder / ".claude" / "settings.json").write_text(
+    json.dumps({"permissions": {"allow": ALLOWED_TOOLS}}, indent=2) + "\n", encoding="utf-8")
+  _stamp(work, task["id"]).parent.mkdir(parents=True, exist_ok=True)
+  _stamp(work, task["id"]).write_text(str(time.time()), encoding="utf-8")
+  return folder
+
+
+def cmd_desktop_prepare(args: argparse.Namespace) -> int:
+  work = Path(args.work_dir).expanduser().resolve()
+  if bench._in_git_tree(work):
+    print("refusing: the work folder must not be inside a git repository", file=sys.stderr)
+    return 2
+  for task in load_tasks(args.tasks):
+    folder = prepare_folder(work, task)
+    print("{:<24} folder {}\n{:<24} prompt {}".format(task["id"], folder, "", task["dir"] / task["prompt"]))
+  print("\nOnce per machine: create a scheduled task per folder (docs/desktop.md). Then press Run now on each\n"
+        "and, when the runs have finished: python3 runner.py desktop-grade --arm <label>")
+  return 0
+
+
+def _slug(path: Path) -> str:
+  return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def desktop_transcript(folder: Path, since: float) -> Optional[Path]:
+  """The newest session file for this folder written after it was prepared."""
+  base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / "projects"
+  candidates = [p for p in (base / _slug(folder)).glob("*.jsonl") if p.stat().st_mtime > since]
+  if not candidates:  # long paths are shortened in the folder name; match on the recorded cwd instead
+    for p in base.glob("*/*.jsonl"):
+      if p.stat().st_mtime > since and any(e.get("cwd") == str(folder) for e in bench.load_entries(p)[:20]):
+        candidates.append(p)
+  return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
+
+
+def cmd_desktop_grade(args: argparse.Namespace) -> int:
+  work = Path(args.work_dir).expanduser().resolve()
+  graded = 0
+  for task in load_tasks(args.tasks):
+    folder, stamp = work / task["id"], _stamp(work, task["id"])
+    if not folder.is_dir() or not stamp.exists():
+      print("{}: not prepared; run desktop-prepare first".format(task["id"]))
+      continue
+    path = desktop_transcript(folder, float(stamp.read_text()))
+    if path is None:
+      print("{}: no desktop session in {} since it was prepared; press Run now first".format(task["id"], folder))
+      continue
+    if time.time() - path.stat().st_mtime < args.settle_s:
+      print("{}: the session was written to in the last {}s; is it still running? Grade again shortly".format(
+        task["id"], args.settle_s))
+      continue
+    analysed = bench.analyse(path, args.arm, args.config_label, args.block, None, False)
+    session, turns, requests = analysed["session"], analysed["turns"], analysed["requests"]
+    hidden = run_unittest(folder, task["dir"] / "hidden", task["dir"] / "hidden")
+    visible = run_unittest(folder, folder / "tests", folder)
+    row = base_row(args, "desktop", task["id"], 1)
+    row.update({k: session.get(k) for k in ("entrypoint", "engine_version", "model_requested", "effort",
+                                             "requests", "api_error_messages", "requests_retried")})
+    row.update({
+      "size": safe_enum(task.get("size"), {"small", "medium", "large"}),
+      "permission_mode": bench._most_common(t.get("permission_mode") for t in turns),
+      "prompts": len(turns),
+      "wall_s": r3(sum(t["wall_s"] for t in turns if t.get("wall_s") is not None)) if turns else None,
+      "first_delta_s": turns[0].get("time_to_first_block_s") if turns else None,
+      "output_tokens": sum(r.get("output_tokens") or 0 for r in requests),
+      "cache_read_tokens": sum(r.get("cache_read_tokens") or 0 for r in requests),
+      "hidden_tests": hidden["ran"], "hidden_failed": hidden["failed"],
+      "visible_tests": visible["ran"], "visible_failed": visible["failed"],
+      "passed": hidden["ok"] and visible["ok"],
+    })
+    row.update(diff_stats(SUITE / "project", folder))
+    out = Path(args.out).expanduser()
+    if any(r.get("run_id") == session["run_id"] for r in bench._read_jsonl(out / "trials.jsonl")):
+      print("{}: this session is already recorded".format(task["id"]))
+    else:
+      record(args, [row], None, path=path)
+      graded += 1
+      print("{}: {} in {}s over {} prompt(s), {} requests, mode {}".format(
+        task["id"], "PASS" if row["passed"] else "FAIL", row["wall_s"], row["prompts"], row["requests"],
+        row["permission_mode"]))
+    if not args.no_reset:
+      prepare_folder(work, task)
+  print("graded {}; folders reset for the next Run now".format(graded) if not args.no_reset else
+        "graded {}".format(graded))
+  return 0
+
+
 HARBOR_PHASES = ("environment_setup", "agent_setup", "agent_execution", "verifier")
 _EXC_RE = re.compile(r"[A-Za-z]{1,60}")
 
@@ -486,7 +592,7 @@ def cmd_report(args: argparse.Namespace) -> int:
   rows = []
   for folder in args.results:
     rows += bench._read_jsonl(Path(folder).expanduser() / "trials.jsonl")
-  rows = [r for r in rows if r.get("kind") in ("task", "harbor") and (not args.arm or r["arm"] in args.arm)]
+  rows = [r for r in rows if r.get("kind") in ("task", "harbor", "desktop") and (not args.arm or r["arm"] in args.arm)]
   if not rows:
     print("no task trials found")
     return 1
@@ -550,6 +656,24 @@ def main(argv: Optional[List[str]] = None) -> int:
   common(p)
   p.add_argument("--protocol", default=str(ROOT / "protocol" / "stage1.json"))
   p.set_defaults(func=cmd_cache)
+
+  p = sub.add_parser("desktop-prepare")
+  p.add_argument("--tasks")
+  p.add_argument("--work-dir", default=DEFAULT_WORK)
+  p.set_defaults(func=cmd_desktop_prepare)
+
+  p = sub.add_parser("desktop-grade")
+  p.add_argument("--tasks")
+  p.add_argument("--work-dir", default=DEFAULT_WORK)
+  p.add_argument("--arm", type=bench.label, required=True, help="e.g. personal-desktop")
+  p.add_argument("--config-label", type=bench.label, default="default")
+  p.add_argument("--block", type=bench.label, default="b1")
+  p.add_argument("--out", default=DEFAULT_OUT)
+  p.add_argument("--settle-s", type=int, default=20, help=argparse.SUPPRESS)
+  p.add_argument("--no-reset", action="store_true", help="leave the folders as the agent left them")
+  p.add_argument("--auth", default="desktop", help=argparse.SUPPRESS)
+  p.add_argument("--effort", default=None, help=argparse.SUPPRESS)
+  p.set_defaults(func=cmd_desktop_grade)
 
   p = sub.add_parser("harbor-import")
   p.add_argument("job", help="a Harbor job folder, e.g. jobs/2026-12-06__10-00-00")

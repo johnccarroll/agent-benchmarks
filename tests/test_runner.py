@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import runner  # noqa: E402
+import test_bench  # noqa: E402
 
 FAKE = str(ROOT / "tests" / "fake_claude.py")
 CANARY = "canary7f3a"
@@ -102,6 +103,38 @@ class RunnerTests(unittest.TestCase):
   def test_selftest(self):
     code, printed = self.run_cli("selftest")
     self.assertEqual(code, 0, printed)
+
+  def test_desktop_prepare_and_grade(self):
+    work = Path(self.tmp.name, "work")
+    projects = Path(self.tmp.name, "config", "projects")
+    os.environ["CLAUDE_CONFIG_DIR"] = str(projects.parent)
+    grade = ("desktop-grade", "--arm", "personal-desktop", "--tasks", "fix-quoted-csv", "--work-dir", str(work),
+             "--out", str(self.out), "--settle-s", "0")
+    self.run_cli("desktop-prepare", "--tasks", "fix-quoted-csv", "--work-dir", str(work))
+    folder = (work / "fix-quoted-csv").resolve()
+    self.assertTrue((folder / ".claude" / "settings.json").exists())
+    self.assertFalse(any(folder.rglob("test_hidden*")))
+    _, printed = self.run_cli(*grade)
+    self.assertIn("press Run now", printed)
+
+    runner.shutil.copytree(str(runner.SUITE / "tasks" / "fix-quoted-csv" / "solution"), str(folder),
+                           dirs_exist_ok=True)
+    session = projects / runner._slug(folder)
+    session.mkdir(parents=True)
+    (session / "s.jsonl").write_text("\n".join(json.dumps(r) for r in test_bench.synthetic(
+      [(0, "task prompt", "done " + CANARY), (40, "follow-up", "ok")], leak=False)) + "\n")
+    code, printed = self.run_cli(*grade)
+    self.assertEqual(code, 0, printed)
+    row = self.trials()[0]
+    self.assertEqual((row["kind"], row["passed"], row["prompts"]), ("desktop", True, 2))
+    self.assertEqual(row["entrypoint"], "claude-desktop")
+    self.assertGreater(row["wall_s"], 0)
+    self.assertNotIn(CANARY, (self.out / "trials.jsonl").read_text())
+    self.assertNotIn(CANARY, printed)
+    self.assertFalse((folder / "tests" / "test_quoted.py").exists(), "folder was not reset")
+    _, printed = self.run_cli(*grade)
+    self.assertIn("press Run now", printed)
+    self.assertEqual(len(self.trials()), 1)
 
   def test_harbor_import(self):
     job = Path(self.tmp.name, "job")
